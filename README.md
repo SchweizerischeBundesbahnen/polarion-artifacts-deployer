@@ -5,6 +5,14 @@
 This polarion-artifacts-deployer script is written to use jar files from Polarion delivery for Polarion extension development.
 The script provides ability to install jars to local maven repository or deploy jars to SBB artifactory.
 
+#### Installed jars
+
+ - Each jar in the root of a plugin folder, with the plugin name as `groupId`.
+ - Each jar directly in `polarion/plugins`, with `groupId` `com.polarion.thirdparty`.
+ - Each nested jar of a plugin folder that the bundle exports, with the plugin name as `groupId`. A nested jar is exported when two conditions are true: the `Bundle-ClassPath` of the bundle lists it, and it holds at least one package from the `Export-Package` of the bundle. Other nested jars are private to the bundle, so code compiled against them fails at runtime.
+
+The `artifactId` is the jar file name without `.jar`. A nested jar with the coordinates of another jar of the same bundle is skipped with a message.
+
 #### Supported parameters:
 
  - `--polarion-home` &mdash; path to folder where polarion is installed

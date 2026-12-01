@@ -8,11 +8,14 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import zipfile
 
 """
 # basic usage:
 python ./polarion-artifacts-deployer.py --polarion-home <polarion_home> --polarion-version <version>
 """
+
+NESTED_SECTION_RULE = '=' * 36
 
 
 def write_pom_file_content(pom_file, group_id, artifact_id, version):
@@ -114,6 +117,101 @@ def process_jars_in_bundles_folders(plugin_name, group_id, version, jars_in_bund
             jars_in_bundles_as_mvn_deps.append(mvn_dep)
 
 
+def parse_manifest(text):
+    # A manifest line wraps at 72 bytes; a line that starts with a space continues the previous one.
+    unfolded = text.replace('\r\n', '\n').replace('\r', '\n').replace('\n ', '')
+    headers = {}
+    for line in unfolded.split('\n'):
+        # A blank line ends the main section; the per-entry sections after it hold no bundle headers.
+        if not line.strip():
+            if headers:
+                break
+            continue
+        name, colon, value = line.partition(':')
+        if colon:
+            # Header names are case-insensitive, so they are stored in lower case.
+            headers[name.strip().lower()] = value.strip()
+    return headers
+
+
+def split_outside_quotes(value, separator):
+    # A quoted value such as uses:="a,b" can contain the separator, and a backslash escapes a quote in it.
+    parts = []
+    current = ''
+    quoted = False
+    escaped = False
+    for char in value:
+        if escaped:
+            escaped = False
+        elif quoted and char == '\\':
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif char == separator and not quoted:
+            parts.append(current)
+            current = ''
+            continue
+        current += char
+    parts.append(current)
+    return parts
+
+
+def header_clause_names(value):
+    # A clause lists one or more names, then its attributes (a=b) and directives (a:=b).
+    names = []
+    for clause in split_outside_quotes(value, ','):
+        for part in split_outside_quotes(clause, ';'):
+            if len(split_outside_quotes(part, '=')) > 1:
+                break
+            name = part.strip().strip('"')
+            if name:
+                names.append(name)
+    return names
+
+
+def jar_packages(jar_path):
+    with zipfile.ZipFile(jar_path) as jar:
+        return {os.path.dirname(name).replace('/', '.') for name in jar.namelist()
+                if name.endswith('.class') and not name.startswith('META-INF/')}
+
+
+def exported_nested_jars(bundle_path):
+    # A nested jar is visible to other bundles only when the bundle loads it and exports one of its packages.
+    manifest_path = os.path.join(bundle_path, 'META-INF', 'MANIFEST.MF')
+    if not os.path.isfile(manifest_path):
+        return []
+    with open(manifest_path, encoding='utf-8', errors='replace') as manifest_file:
+        headers = parse_manifest(manifest_file.read())
+    exported_packages = set(header_clause_names(headers.get('export-package', '')))
+    selected = []
+    for entry in header_clause_names(headers.get('bundle-classpath', '')):
+        # Root jars have no slash; the bundle pass installs them already.
+        if '/' not in entry or not entry.endswith('.jar'):
+            continue
+        relative_path = os.path.join(*entry.split('/'))
+        jar_path = os.path.join(bundle_path, relative_path)
+        if os.path.isfile(jar_path) and jar_packages(jar_path) & exported_packages:
+            selected.append(relative_path)
+    return selected
+
+
+def process_nested_jars(folder_names, version, nested_jars_as_mvn_deps):
+    for plugin_name in folder_names:
+        group_id = plugin_name.split('_')[0]
+        bundle_path = polarion_plugins_path + os.sep + plugin_name
+        # Equal coordinates map to one repository file, so a second jar would replace the first one.
+        used_artifact_ids = {name.removesuffix('.jar') for name in os.listdir(bundle_path) if name.endswith('.jar')}
+        for relative_path in exported_nested_jars(bundle_path):
+            artifact_id = os.path.basename(relative_path).removesuffix('.jar')
+            jar_path = bundle_path + os.sep + relative_path
+            if artifact_id in used_artifact_ids:
+                print(f'skipping {jar_path}: {group_id}:{artifact_id} is already used by another jar of the bundle')
+                continue
+            used_artifact_ids.add(artifact_id)
+            mvn_dep = execute_mvn_command(args.mvn_action, jar_path, group_id, artifact_id, version)
+            nested_jars_as_mvn_deps.append(mvn_dep)
+
+
 def process_bundles_jars(jar_names, version, bundles_as_mvn_deps):
     for jar_name in jar_names:
         artifact_id = jar_name.removesuffix('.jar')
@@ -161,8 +259,10 @@ if __name__ == '__main__':
 
     bundles_mvn_deps = []
     jars_in_bundles_mvn_deps = []
+    nested_jars_mvn_deps = []
 
     process_bundles_folders(plugins_bundles, args.polarion_version, jars_in_bundles_mvn_deps)
+    process_nested_jars(plugins_bundles, args.polarion_version, nested_jars_mvn_deps)
     process_bundles_jars(polarion_jars, args.polarion_version, bundles_mvn_deps)
     print('####################################')
     print('Runtime platform maven dependencies:')
@@ -175,3 +275,9 @@ if __name__ == '__main__':
     print('************************************')
     print(os.linesep.join(jars_in_bundles_mvn_deps))
     print('************************************')
+
+    print(NESTED_SECTION_RULE)
+    print('Nested bundle dependencies:')
+    print(NESTED_SECTION_RULE)
+    print(os.linesep.join(nested_jars_mvn_deps))
+    print(NESTED_SECTION_RULE)
