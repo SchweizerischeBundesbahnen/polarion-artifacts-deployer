@@ -120,6 +120,11 @@ def parse_manifest(text):
     unfolded = text.replace('\r\n', '\n').replace('\r', '\n').replace('\n ', '')
     headers = {}
     for line in unfolded.split('\n'):
+        # A blank line ends the main section; the per-entry sections after it hold no bundle headers.
+        if not line.strip():
+            if headers:
+                break
+            continue
         name, colon, value = line.partition(':')
         if colon:
             # Header names are case-insensitive, so they are stored in lower case.
@@ -128,18 +133,23 @@ def parse_manifest(text):
 
 
 def split_outside_quotes(value, separator):
-    # A quoted value such as uses:="a,b" can contain the separator.
+    # A quoted value such as uses:="a,b" can contain the separator, and a backslash escapes a quote in it.
     parts = []
     current = ''
     quoted = False
+    escaped = False
     for char in value:
-        if char == '"':
+        if escaped:
+            escaped = False
+        elif quoted and char == '\\':
+            escaped = True
+        elif char == '"':
             quoted = not quoted
-        if char == separator and not quoted:
+        elif char == separator and not quoted:
             parts.append(current)
             current = ''
-        else:
-            current += char
+            continue
+        current += char
     parts.append(current)
     return parts
 
@@ -149,7 +159,7 @@ def header_clause_names(value):
     names = []
     for clause in split_outside_quotes(value, ','):
         for part in split_outside_quotes(clause, ';'):
-            if '=' in part:
+            if len(split_outside_quotes(part, '=')) > 1:
                 break
             name = part.strip().strip('"')
             if name:
@@ -187,9 +197,15 @@ def process_nested_jars(folder_names, version, nested_jars_as_mvn_deps):
     for plugin_name in folder_names:
         group_id = plugin_name.split('_')[0]
         bundle_path = polarion_plugins_path + os.sep + plugin_name
+        # Equal coordinates map to one repository file, so a second jar would replace the first one.
+        used_artifact_ids = {name.removesuffix('.jar') for name in os.listdir(bundle_path) if name.endswith('.jar')}
         for relative_path in exported_nested_jars(bundle_path):
             artifact_id = os.path.basename(relative_path).removesuffix('.jar')
             jar_path = bundle_path + os.sep + relative_path
+            if artifact_id in used_artifact_ids:
+                print(f'skipping {jar_path}: {group_id}:{artifact_id} is already used by another jar of the bundle')
+                continue
+            used_artifact_ids.add(artifact_id)
             mvn_dep = execute_mvn_command(args.mvn_action, jar_path, group_id, artifact_id, version)
             nested_jars_as_mvn_deps.append(mvn_dep)
 

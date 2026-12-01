@@ -189,6 +189,32 @@ class PluginsTest(DeployerTestCase):
         self.assertIn('-DartifactId=guice_7.0.0', self.mvn_command())
         self.assertEqual(1, len(dependencies))
 
+    def test_skips_a_nested_jar_with_the_coordinates_of_a_root_jar(self):
+        bundle = self.plugins / 'com.polarion.example_3.26.12'
+        write_manifest(bundle, 'Bundle-ClassPath: api.jar,lib/api.jar\n'
+                               'Export-Package: com.example\n')
+        write_jar(bundle / 'api.jar', 'com/example/Root.class')
+        write_jar(bundle / 'lib' / 'api.jar', 'com/example/Nested.class')
+        dependencies = []
+
+        deployer.process_nested_jars(['com.polarion.example_3.26.12'], '2612', dependencies)
+
+        self.assertEqual(0, self.run.call_count)
+        self.assertEqual([], dependencies)
+
+    def test_skips_a_second_nested_jar_with_the_same_file_name(self):
+        bundle = self.plugins / 'com.polarion.example_3.26.12'
+        write_manifest(bundle, 'Bundle-ClassPath: a/api.jar,b/api.jar\n'
+                               'Export-Package: com.example\n')
+        write_jar(bundle / 'a' / 'api.jar', 'com/example/A.class')
+        write_jar(bundle / 'b' / 'api.jar', 'com/example/B.class')
+        dependencies = []
+
+        deployer.process_nested_jars(['com.polarion.example_3.26.12'], '2612', dependencies)
+
+        self.assertEqual(1, self.run.call_count)
+        self.assertIn(f'-Dfile={bundle}{os.sep}a{os.sep}api.jar', self.mvn_command())
+
 
 def write_jar(path, *entries):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -232,6 +258,22 @@ class ManifestTest(unittest.TestCase):
 
     def test_removes_the_quotes_around_a_name(self):
         self.assertEqual(['lib/api.jar'], deployer.header_clause_names('"lib/api.jar"'))
+
+    def test_keeps_an_equals_sign_inside_a_quoted_name(self):
+        self.assertEqual(['lib=vendor/api.jar'], deployer.header_clause_names('"lib=vendor/api.jar"'))
+
+    def test_does_not_end_a_quoted_value_at_an_escaped_quote(self):
+        names = deployer.header_clause_names('a;note="x\\",y",com.example')
+
+        self.assertEqual(['a', 'com.example'], names)
+
+    def test_reads_only_the_main_section(self):
+        headers = deployer.parse_manifest('Export-Package: com.example\n'
+                                          '\n'
+                                          'Name: com/example/A.class\n'
+                                          'Export-Package: other\n')
+
+        self.assertEqual('com.example', headers['export-package'])
 
 
 class ExportedNestedJarsTest(unittest.TestCase):
