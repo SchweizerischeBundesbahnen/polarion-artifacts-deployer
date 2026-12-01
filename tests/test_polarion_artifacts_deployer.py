@@ -1,4 +1,5 @@
 import argparse
+import base64
 import importlib.util
 import os
 import subprocess
@@ -6,6 +7,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+import urllib.error
 import zipfile
 from pathlib import Path
 
@@ -19,9 +21,10 @@ _spec.loader.exec_module(deployer)
 MVN = '/opt/maven/bin/mvn'
 
 
-def deployer_args(settings_path=None, repository_id=None, repository_url=None, mvn_action='install'):
+def deployer_args(settings_path=None, repository_id=None, repository_url=None, mvn_action='install',
+                  skip_existing=False):
     return argparse.Namespace(settings_path=settings_path, repository_id=repository_id,
-                              repository_url=repository_url, mvn_action=mvn_action)
+                              repository_url=repository_url, mvn_action=mvn_action, skip_existing=skip_existing)
 
 
 class DeployerTestCase(unittest.TestCase):
@@ -202,6 +205,30 @@ class PluginsTest(DeployerTestCase):
         self.assertEqual(0, self.run.call_count)
         self.assertEqual([], dependencies)
 
+    def test_drops_the_snapshot_suffix_from_the_artifact_id_of_a_bundle_jar(self):
+        bundle = self.plugins / 'com.polarion.core_3.26.12'
+        bundle.mkdir()
+        (bundle / 'core-SNAPSHOT.jar').touch()
+
+        deployer.process_bundles_folders(['com.polarion.core_3.26.12'], '2612', [])
+
+        self.assertIn('-DartifactId=core', self.mvn_command())
+
+    def test_drops_the_snapshot_suffix_from_the_artifact_id_of_a_thirdparty_jar(self):
+        deployer.process_bundles_jars(['library-SNAPSHOT.jar'], '2612', [])
+
+        self.assertIn('-DartifactId=library', self.mvn_command())
+
+    def test_drops_the_snapshot_suffix_from_the_artifact_id_of_a_nested_jar(self):
+        bundle = self.plugins / 'com.polarion.core.util_3.26.12'
+        write_manifest(bundle, 'Bundle-ClassPath: util.jar,lib/jtidy-r8-SNAPSHOT.jar\n'
+                               'Export-Package: org.w3c.tidy\n')
+        write_jar(bundle / 'lib' / 'jtidy-r8-SNAPSHOT.jar', 'org/w3c/tidy/Tidy.class')
+
+        deployer.process_nested_jars(['com.polarion.core.util_3.26.12'], '2612', [])
+
+        self.assertIn('-DartifactId=jtidy-r8', self.mvn_command())
+
     def test_skips_a_second_nested_jar_with_the_same_file_name(self):
         bundle = self.plugins / 'com.polarion.example_3.26.12'
         write_manifest(bundle, 'Bundle-ClassPath: a/api.jar,b/api.jar\n'
@@ -214,6 +241,154 @@ class PluginsTest(DeployerTestCase):
 
         self.assertEqual(1, self.run.call_count)
         self.assertIn(f'-Dfile={bundle}{os.sep}a{os.sep}api.jar', self.mvn_command())
+
+
+class ArtifactIdTest(unittest.TestCase):
+
+    def test_drops_the_jar_extension(self):
+        self.assertEqual('core', deployer.artifact_id_of('core.jar'))
+
+    def test_drops_a_snapshot_suffix(self):
+        # A repository reads <artifactId>-SNAPSHOT/maven-metadata.xml as the metadata of a snapshot version.
+        self.assertEqual('jtidy-r8', deployer.artifact_id_of('jtidy-r8-SNAPSHOT.jar'))
+
+    def test_keeps_snapshot_inside_the_name(self):
+        self.assertEqual('a-SNAPSHOT-b', deployer.artifact_id_of('a-SNAPSHOT-b.jar'))
+
+
+SETTINGS = '''<?xml version="1.0" encoding="UTF-8"?>
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0">
+    <servers>
+        <server>
+            <id>other</id>
+            <username>other-user</username>
+            <password>other-password</password>
+        </server>
+        <server>
+            <id>{server_id}</id>
+            {credentials}
+        </server>
+    </servers>
+</settings>
+'''
+
+
+class SkipExistingTest(DeployerTestCase):
+
+    def setUp(self):
+        super().setUp()
+        self.urlopen = self.patch(deployer.urllib.request, 'urlopen')
+        self.responses = []
+        self.requests = []
+        self.urlopen.side_effect = self.respond
+
+    def respond(self, request, timeout):
+        self.requests.append(request)
+        status = self.responses.pop(0)
+        if isinstance(status, Exception):
+            raise status
+        response = unittest.mock.MagicMock()
+        response.__enter__.return_value.status = status
+        return response
+
+    def use_settings(self, credentials, server_id='repo', **arguments):
+        settings = self.temp_dir / 'settings.xml'
+        settings.write_text(SETTINGS.format(server_id=server_id, credentials=credentials))
+        defaults = {'settings_path': str(settings), 'repository_id': 'repo',
+                    'repository_url': 'https://repo.example/maven/', 'mvn_action': 'deploy', 'skip_existing': True}
+        defaults.update(arguments)
+        self.patch(deployer, 'args', new=deployer_args(**defaults), create=True)
+        self.patch(deployer, '_auth_headers_cache', new=None, create=True)
+
+    def test_sends_basic_auth_from_the_username_and_password_of_the_server(self):
+        self.patch(os, 'environ', new={'REPO_USER': 'user', 'REPO_PASS': 'p@ss:word'})
+        self.use_settings('<username>${env.REPO_USER}</username><password>${env.REPO_PASS}</password>')
+        self.responses = [200, 200]
+
+        deployer.artifact_exists('com.polarion.core', 'core', '2612')
+
+        expected = 'Basic ' + base64.b64encode(b'user:p@ss:word').decode()
+        self.assertEqual(expected, self.requests[0].get_header('Authorization'))
+
+    def test_sends_the_http_headers_of_the_server(self):
+        self.patch(os, 'environ', new={'TOKEN': 'secret'})
+        self.use_settings('<configuration><httpHeaders><property><name>X-JFrog-Art-Api</name>'
+                          '<value>${env.TOKEN}</value></property></httpHeaders></configuration>')
+        self.responses = [200, 200]
+
+        deployer.artifact_exists('com.polarion.core', 'core', '2612')
+
+        self.assertEqual('secret', self.requests[0].get_header('X-jfrog-art-api'))
+
+    def test_checks_the_jar_and_the_pom(self):
+        self.use_settings('')
+        self.responses = [200, 200]
+
+        self.assertTrue(deployer.artifact_exists('com.polarion.core', 'core', '2612'))
+
+        self.assertEqual(['https://repo.example/maven/com/polarion/core/core/2612/core-2612.jar',
+                          'https://repo.example/maven/com/polarion/core/core/2612/core-2612.pom'],
+                         [request.full_url for request in self.requests])
+        self.assertEqual('HEAD', self.requests[0].get_method())
+
+    def test_reports_a_missing_pom_as_missing(self):
+        # An interrupted deploy leaves the jar without the pom; it must be deployed again.
+        self.use_settings('')
+        self.responses = [200, urllib.error.HTTPError('url', 404, 'Not Found', {}, None)]
+
+        self.assertFalse(deployer.artifact_exists('com.polarion.core', 'core', '2612'))
+
+    def test_reports_a_network_error_as_missing(self):
+        self.use_settings('')
+        self.responses = [urllib.error.URLError('refused')]
+
+        self.assertFalse(deployer.artifact_exists('com.polarion.core', 'core', '2612'))
+
+    def test_skips_mvn_for_an_existing_artifact(self):
+        self.use_settings('')
+        self.responses = [200, 200]
+
+        dependency = deployer.execute_mvn_command('deploy', '/plugins/core.jar', 'com.polarion.core', 'core', '2612')
+
+        self.assertEqual(0, self.run.call_count)
+        self.assertIn('<artifactId>core</artifactId>', dependency)
+
+    def test_deploys_a_missing_artifact(self):
+        self.use_settings('')
+        self.responses = [urllib.error.HTTPError('url', 404, 'Not Found', {}, None)]
+
+        deployer.execute_mvn_command('deploy', '/plugins/core.jar', 'com.polarion.core', 'core', '2612')
+
+        self.assertEqual(1, self.run.call_count)
+
+    def test_does_not_check_without_the_option(self):
+        self.use_settings('', skip_existing=False)
+
+        deployer.execute_mvn_command('deploy', '/plugins/core.jar', 'com.polarion.core', 'core', '2612')
+
+        self.assertEqual(0, self.urlopen.call_count)
+        self.assertEqual(1, self.run.call_count)
+
+    def test_does_not_check_for_install(self):
+        self.use_settings('', mvn_action='install')
+
+        deployer.execute_mvn_command('install', '/plugins/core.jar', 'com.polarion.core', 'core', '2612')
+
+        self.assertEqual(0, self.urlopen.call_count)
+
+
+class InterpolateEnvTest(unittest.TestCase):
+
+    def test_replaces_a_placeholder(self):
+        with unittest.mock.patch.dict(os.environ, {'NAME': 'value'}):
+            self.assertEqual('a-value-b', deployer.interpolate_env('a-${env.NAME}-b'))
+
+    def test_replaces_a_missing_variable_with_nothing(self):
+        with unittest.mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual('ab', deployer.interpolate_env('a${env.MISSING}b'))
+
+    def test_keeps_an_unclosed_placeholder(self):
+        self.assertEqual('a${env.NAME', deployer.interpolate_env('a${env.NAME'))
 
 
 def write_jar(path, *entries):

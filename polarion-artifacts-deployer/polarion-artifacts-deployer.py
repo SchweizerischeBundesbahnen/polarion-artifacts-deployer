@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import base64
 import os
 import re
 import shutil
@@ -8,6 +9,9 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ElementTree
 import zipfile
 
 """
@@ -49,6 +53,20 @@ def execute_mvn_command(mvn_action, file_name, group_id, artifact_id, version):
     print(f'artifactId : {artifact_id}')
     print(f'version    : {version}')
 
+    mvn_dependency_template = '''\
+    <dependency>
+        <groupId>{group_id}</groupId>
+        <artifactId>{artifact_id}</artifactId>
+        <version>{version}</version>
+        <scope>provided</scope>
+        <type>jar</type>
+    </dependency>'''
+    mvn_dependency = textwrap.dedent(mvn_dependency_template.format(group_id=group_id, artifact_id=artifact_id, version=version))
+
+    if mvn_action == 'deploy' and args.skip_existing and artifact_exists(group_id, artifact_id, version):
+        print(f'{group_id}:{artifact_id}:{version} already exists in the repository, skipping it')
+        return mvn_dependency
+
     # Looked up before the pom is written: when mvn is missing, the exit leaves no temporary file behind.
     mvn = mvn_executable()
 
@@ -69,16 +87,6 @@ def execute_mvn_command(mvn_action, file_name, group_id, artifact_id, version):
     if args.repository_url:
         mvn_command.append(f'-Durl={args.repository_url}')
 
-    mvn_dependency_template = '''\
-    <dependency>
-        <groupId>{group_id}</groupId>
-        <artifactId>{artifact_id}</artifactId>
-        <version>{version}</version>
-        <scope>provided</scope>
-        <type>jar</type>
-    </dependency>'''
-    mvn_dependency = textwrap.dedent(mvn_dependency_template.format(**locals()))
-
     separator()
     print(' '.join(mvn_command))
 
@@ -93,6 +101,99 @@ def execute_mvn_command(mvn_action, file_name, group_id, artifact_id, version):
     print(mvn_dependency)
     separator()
     return mvn_dependency
+
+
+def interpolate_env(value):
+    # Maven resolves ${env.NAME} in settings.xml; an unclosed placeholder stays as it is.
+    result = value
+    search_from = 0
+    while True:
+        start = result.find('${env.', search_from)
+        if start < 0:
+            return result
+        end = result.find('}', start)
+        if end < 0:
+            return result
+        name = result[start + len('${env.'):end]
+        result = result[:start] + os.environ.get(name, '') + result[end + 1:]
+        search_from = start
+
+
+# settings.xml does not change during a run, so it is read once.
+_auth_headers_cache = None
+
+
+def read_auth_headers():
+    # The existence check authenticates like the deploy: the username and password, then the httpHeaders of the server.
+    global _auth_headers_cache
+    if _auth_headers_cache is not None:
+        return _auth_headers_cache
+    _auth_headers_cache = {}
+    if not args.settings_path or not args.repository_id:
+        return _auth_headers_cache
+    try:
+        root = ElementTree.parse(args.settings_path).getroot()
+    except (OSError, ElementTree.ParseError):
+        return _auth_headers_cache
+    for server in root.iter():
+        if local_name(server.tag) == 'server' and child_text(server, 'id') == args.repository_id:
+            _auth_headers_cache = server_auth_headers(server)
+            break
+    return _auth_headers_cache
+
+
+def server_auth_headers(server):
+    headers = {}
+    username = child_text(server, 'username')
+    if username is not None:
+        password = interpolate_env(child_text(server, 'password') or '')
+        credentials = f'{interpolate_env(username)}:{password}'.encode()
+        headers['Authorization'] = 'Basic ' + base64.b64encode(credentials).decode()
+    for prop in server.iter():
+        if local_name(prop.tag) == 'property':
+            name = child_text(prop, 'name')
+            value = child_text(prop, 'value')
+            if name and value is not None:
+                headers[name] = interpolate_env(value)
+    return headers
+
+
+def local_name(tag):
+    return tag.rsplit('}', 1)[-1]
+
+
+def child_text(element, name):
+    return next(((child.text or '').strip() for child in element if local_name(child.tag) == name), None)
+
+
+def resource_exists(url):
+    request = urllib.request.Request(url, method='HEAD')
+    for name, value in read_auth_headers().items():
+        request.add_header(name, value)
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.status == 200
+    except urllib.error.HTTPError as error:
+        error.close()
+        return False
+    except urllib.error.URLError as error:
+        # Deploying again surfaces the real error, so a failed check never skips an artifact.
+        print(f'could not check {url} ({error}), deploying it')
+        return False
+
+
+def artifact_exists(group_id, artifact_id, version):
+    # The pom goes up after the jar, so an interrupted deploy has no pom and is deployed again.
+    if not args.repository_url:
+        return False
+    base = f"{args.repository_url.rstrip('/')}/{group_id.replace('.', '/')}/{artifact_id}/{version}/{artifact_id}-{version}"
+    return resource_exists(f'{base}.jar') and resource_exists(f'{base}.pom')
+
+
+def artifact_id_of(jar_name):
+    # A repository reads <artifactId>-SNAPSHOT/maven-metadata.xml as the metadata of a snapshot version
+    # and rejects it in a release repository, so the suffix goes.
+    return jar_name.removesuffix('.jar').removesuffix('-SNAPSHOT')
 
 
 def separator():
@@ -112,7 +213,7 @@ def process_jars_in_bundles_folders(plugin_name, group_id, version, jars_in_bund
     for entry_name in os.listdir(polarion_plugin_path):
         if entry_name.endswith('.jar'):
             jar_path = polarion_plugin_path + os.sep + entry_name
-            artifact_id = entry_name[0: len(entry_name) - 4]
+            artifact_id = artifact_id_of(entry_name)
             mvn_dep = execute_mvn_command(args.mvn_action, jar_path, group_id, artifact_id, version)
             jars_in_bundles_as_mvn_deps.append(mvn_dep)
 
@@ -200,9 +301,9 @@ def process_nested_jars(folder_names, version, nested_jars_as_mvn_deps):
         group_id = plugin_name.split('_')[0]
         bundle_path = polarion_plugins_path + os.sep + plugin_name
         # Equal coordinates map to one repository file, so a second jar would replace the first one.
-        used_artifact_ids = {name.removesuffix('.jar') for name in os.listdir(bundle_path) if name.endswith('.jar')}
+        used_artifact_ids = {artifact_id_of(name) for name in os.listdir(bundle_path) if name.endswith('.jar')}
         for relative_path in exported_nested_jars(bundle_path):
-            artifact_id = os.path.basename(relative_path).removesuffix('.jar')
+            artifact_id = artifact_id_of(os.path.basename(relative_path))
             jar_path = bundle_path + os.sep + relative_path
             if artifact_id in used_artifact_ids:
                 print(f'skipping {jar_path}: {group_id}:{artifact_id} is already used by another jar of the bundle')
@@ -214,7 +315,7 @@ def process_nested_jars(folder_names, version, nested_jars_as_mvn_deps):
 
 def process_bundles_jars(jar_names, version, bundles_as_mvn_deps):
     for jar_name in jar_names:
-        artifact_id = jar_name.removesuffix('.jar')
+        artifact_id = artifact_id_of(jar_name)
         jar_path = polarion_plugins_path + os.sep + jar_name
         mvn_dep = execute_mvn_command(args.mvn_action, jar_path, 'com.polarion.thirdparty', artifact_id, version)
         bundles_as_mvn_deps.append(mvn_dep)
@@ -228,6 +329,8 @@ if __name__ == '__main__':
     parser.add_argument('--settings-path', metavar='path', dest='settings_path', help='path to settings.xml')
     parser.add_argument('--repository-id', metavar='repo', dest='repository_id', action='store', help='repository id from maven settings.xml')
     parser.add_argument('--repository-url', metavar='url', dest='repository_url', action='store', help='repository URL to deploy the artifacts')
+    parser.add_argument('--skip-existing', dest='skip_existing', action='store_true',
+                        help='on deploy, skip an artifact whose jar and pom are already in the repository')
 
     args = parser.parse_args()
 

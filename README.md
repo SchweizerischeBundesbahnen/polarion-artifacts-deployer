@@ -11,7 +11,7 @@ The script provides ability to install jars to local maven repository or deploy 
  - Each jar directly in `polarion/plugins`, with `groupId` `com.polarion.thirdparty`.
  - Each nested jar of a plugin folder that the bundle exports, with the plugin name as `groupId`. A nested jar is exported when two conditions are true: the `Bundle-ClassPath` of the bundle lists it, and it holds at least one package from the `Export-Package` of the bundle. Other nested jars are private to the bundle, so code compiled against them fails at runtime.
 
-The `artifactId` is the jar file name without `.jar`. A nested jar with the coordinates of another jar of the same bundle is skipped with a message.
+The `artifactId` is the jar file name without `.jar` and without a trailing `-SNAPSHOT`. A release repository reads `<artifactId>-SNAPSHOT/maven-metadata.xml` as the metadata of a snapshot version and rejects it. A nested jar with the coordinates of another jar of the same bundle is skipped with a message.
 
 #### Supported parameters:
 
@@ -19,6 +19,7 @@ The `artifactId` is the jar file name without `.jar`. A nested jar with the coor
  - `--action` &mdash; maven action: `install` to local repo or `deploy` to remote repo
  - `--repository-id` &mdash; if maven action `deploy` is used, repository id from maven settings.xml should be provided to use credentials for authentication
  - `--repository-url` &mdash; if maven action `deploy` is used, remote repository URL should be provided
+ - `--skip-existing` &mdash; with `deploy`, skip an artifact whose jar and pom are already in the repository. Use it to resume an interrupted deploy into a repository that forbids redeployment. The check authenticates with the `username` and `password` or the `httpHeaders` of the server in settings.xml
 
 #### Examples
 
