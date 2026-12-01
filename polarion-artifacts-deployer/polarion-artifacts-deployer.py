@@ -122,25 +122,39 @@ def parse_manifest(text):
     for line in unfolded.split('\n'):
         name, colon, value = line.partition(':')
         if colon:
-            headers[name.strip()] = value.strip()
+            # Header names are case-insensitive, so they are stored in lower case.
+            headers[name.strip().lower()] = value.strip()
     return headers
 
 
-def header_clause_names(value):
-    # Clauses are separated by commas, but a quoted attribute such as uses:="a,b" can contain commas too.
-    clauses = []
+def split_outside_quotes(value, separator):
+    # A quoted value such as uses:="a,b" can contain the separator.
+    parts = []
     current = ''
     quoted = False
     for char in value:
         if char == '"':
             quoted = not quoted
-        if char == ',' and not quoted:
-            clauses.append(current)
+        if char == separator and not quoted:
+            parts.append(current)
             current = ''
         else:
             current += char
-    clauses.append(current)
-    return [name for name in (clause.split(';')[0].strip() for clause in clauses) if name]
+    parts.append(current)
+    return parts
+
+
+def header_clause_names(value):
+    # A clause lists one or more names, then its attributes (a=b) and directives (a:=b).
+    names = []
+    for clause in split_outside_quotes(value, ','):
+        for part in split_outside_quotes(clause, ';'):
+            if '=' in part:
+                break
+            name = part.strip().strip('"')
+            if name:
+                names.append(name)
+    return names
 
 
 def jar_packages(jar_path):
@@ -156,9 +170,9 @@ def exported_nested_jars(bundle_path):
         return []
     with open(manifest_path, encoding='utf-8', errors='replace') as manifest_file:
         headers = parse_manifest(manifest_file.read())
-    exported_packages = set(header_clause_names(headers.get('Export-Package', '')))
+    exported_packages = set(header_clause_names(headers.get('export-package', '')))
     selected = []
-    for entry in header_clause_names(headers.get('Bundle-ClassPath', '')):
+    for entry in header_clause_names(headers.get('bundle-classpath', '')):
         # Root jars have no slash; the bundle pass installs them already.
         if '/' not in entry or not entry.endswith('.jar'):
             continue

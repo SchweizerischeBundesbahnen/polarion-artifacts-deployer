@@ -210,12 +210,12 @@ class ManifestTest(unittest.TestCase):
                                           'Bundle-ClassPath: core.jar,lib/a\r\n'
                                           ' .jar\r\n')
 
-        self.assertEqual('core.jar,lib/a.jar', headers['Bundle-ClassPath'])
+        self.assertEqual('core.jar,lib/a.jar', headers['bundle-classpath'])
 
     def test_keeps_colons_in_the_value(self):
         headers = deployer.parse_manifest('Bundle-DocURL: https://example.com\n')
 
-        self.assertEqual('https://example.com', headers['Bundle-DocURL'])
+        self.assertEqual('https://example.com', headers['bundle-docurl'])
 
     def test_splits_clauses_and_drops_their_attributes(self):
         names = deployer.header_clause_names('a.b;version="1.0",c.d;uses:="x,y",e')
@@ -224,6 +224,14 @@ class ManifestTest(unittest.TestCase):
 
     def test_returns_no_clause_names_for_an_empty_header(self):
         self.assertEqual([], deployer.header_clause_names(''))
+
+    def test_keeps_every_name_before_the_attributes_of_a_clause(self):
+        names = deployer.header_clause_names('a.api;b.api;version="1.0",c.api')
+
+        self.assertEqual(['a.api', 'b.api', 'c.api'], names)
+
+    def test_removes_the_quotes_around_a_name(self):
+        self.assertEqual(['lib/api.jar'], deployer.header_clause_names('"lib/api.jar"'))
 
 
 class ExportedNestedJarsTest(unittest.TestCase):
@@ -240,6 +248,13 @@ class ExportedNestedJarsTest(unittest.TestCase):
         write_jar(self.bundle / 'web' / 'lib' / 'xwiki.jar', 'com/xpn/xwiki/XWiki.class')
 
         self.assertEqual([os.path.join('web', 'lib', 'xwiki.jar')], deployer.exported_nested_jars(str(self.bundle)))
+
+    def test_reads_header_names_in_any_case(self):
+        write_manifest(self.bundle, 'bundle-classpath: lib/api.jar\n'
+                                    'EXPORT-PACKAGE: com.example\n')
+        write_jar(self.bundle / 'lib' / 'api.jar', 'com/example/A.class')
+
+        self.assertEqual([os.path.join('lib', 'api.jar')], deployer.exported_nested_jars(str(self.bundle)))
 
     def test_skips_a_listed_jar_without_an_exported_package(self):
         write_manifest(self.bundle, 'Bundle-ClassPath: lib/private.jar\n'
