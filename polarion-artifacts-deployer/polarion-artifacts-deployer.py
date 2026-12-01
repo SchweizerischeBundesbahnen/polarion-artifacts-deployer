@@ -15,6 +15,8 @@ import zipfile
 python ./polarion-artifacts-deployer.py --polarion-home <polarion_home> --polarion-version <version>
 """
 
+NESTED_SECTION_RULE = '=' * 36
+
 
 def write_pom_file_content(pom_file, group_id, artifact_id, version):
     pom_content_template = '''<?xml version="1.0" encoding="UTF-8"?>
@@ -274,8 +276,8 @@ if __name__ == '__main__':
     print(os.linesep.join(jars_in_bundles_mvn_deps))
     print('************************************')
 
-    print('====================================')
+    print(NESTED_SECTION_RULE)
     print('Nested bundle dependencies:')
-    print('====================================')
+    print(NESTED_SECTION_RULE)
     print(os.linesep.join(nested_jars_mvn_deps))
-    print('====================================')
+    print(NESTED_SECTION_RULE)
