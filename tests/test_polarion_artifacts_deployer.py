@@ -385,7 +385,7 @@ class SkipExistingTest(DeployerTestCase):
         self.use_settings('<username>${env.REPO_USER}</username><password>${env.REPO_PASS}</password>')
         self.responses = [200, 200]
 
-        deployer.artifact_exists('com.polarion.core', 'core', '2612')
+        deployer.missing_files('com.polarion.core', 'core', '2612')
 
         expected = 'Basic ' + base64.b64encode(b'user:p@ss:word').decode()
         self.assertEqual(expected, self.requests[0].get_header('Authorization'))
@@ -396,7 +396,7 @@ class SkipExistingTest(DeployerTestCase):
                           '<value>${env.TOKEN}</value></property></httpHeaders></configuration>')
         self.responses = [200, 200]
 
-        deployer.artifact_exists('com.polarion.core', 'core', '2612')
+        deployer.missing_files('com.polarion.core', 'core', '2612')
 
         self.assertEqual('secret', self.requests[0].get_header('X-jfrog-art-api'))
 
@@ -404,25 +404,44 @@ class SkipExistingTest(DeployerTestCase):
         self.use_settings('')
         self.responses = [200, 200]
 
-        self.assertTrue(deployer.artifact_exists('com.polarion.core', 'core', '2612'))
+        self.assertEqual([], deployer.missing_files('com.polarion.core', 'core', '2612'))
 
         self.assertEqual(['https://repo.example/maven/com/polarion/core/core/2612/core-2612.jar',
                           'https://repo.example/maven/com/polarion/core/core/2612/core-2612.pom'],
                          [request.full_url for request in self.requests])
         self.assertEqual('HEAD', self.requests[0].get_method())
 
-    def test_reports_a_missing_pom_as_missing(self):
-        # An interrupted deploy leaves the jar without the pom; it must be deployed again.
+    def test_reports_a_missing_pom(self):
+        # An interrupted deploy leaves the jar without the pom.
         self.use_settings('')
         self.responses = [200, urllib.error.HTTPError('url', 404, 'Not Found', {}, None)]
 
-        self.assertFalse(deployer.artifact_exists('com.polarion.core', 'core', '2612'))
+        self.assertEqual(['pom'], deployer.missing_files('com.polarion.core', 'core', '2612'))
+
+    def test_reports_a_missing_jar(self):
+        self.use_settings('')
+        self.responses = [urllib.error.HTTPError('url', 404, 'Not Found', {}, None), 200]
+
+        self.assertEqual(['jar'], deployer.missing_files('com.polarion.core', 'core', '2612'))
+
+    def test_deploys_both_files_when_the_jar_check_fails_on_the_network(self):
+        # An unknown jar next to an existing pom must not look like a pom without its jar.
+        self.use_settings('')
+        self.responses = [urllib.error.URLError('timeout'), 200]
+
+        self.assertEqual(['jar', 'pom'], deployer.missing_files('com.polarion.core', 'core', '2612'))
+
+    def test_deploys_both_files_when_the_jar_check_gets_a_server_error(self):
+        self.use_settings('')
+        self.responses = [urllib.error.HTTPError('url', 500, 'Server Error', {}, None), 200]
+
+        self.assertEqual(['jar', 'pom'], deployer.missing_files('com.polarion.core', 'core', '2612'))
 
     def test_reports_a_network_error_as_missing(self):
         self.use_settings('')
-        self.responses = [urllib.error.URLError('refused')]
+        self.responses = [urllib.error.URLError('refused'), urllib.error.URLError('refused')]
 
-        self.assertFalse(deployer.artifact_exists('com.polarion.core', 'core', '2612'))
+        self.assertEqual(['jar', 'pom'], deployer.missing_files('com.polarion.core', 'core', '2612'))
 
     def test_skips_mvn_for_an_existing_artifact(self):
         self.use_settings('')
@@ -435,11 +454,37 @@ class SkipExistingTest(DeployerTestCase):
 
     def test_deploys_a_missing_artifact(self):
         self.use_settings('')
-        self.responses = [urllib.error.HTTPError('url', 404, 'Not Found', {}, None)]
+        self.responses = [urllib.error.HTTPError('url', 404, 'Not Found', {}, None), urllib.error.HTTPError('url', 404, 'Not Found', {}, None)]
 
         deployer.execute_mvn_command('deploy', '/plugins/core.jar', 'com.polarion.core', 'core', '2612')
 
         self.assertEqual(1, self.run.call_count)
+        self.assertIn('-Dfile=/plugins/core.jar', self.mvn_command())
+        self.assertIn(f'-DpomFile={self.pom_file}', self.mvn_command())
+
+    def test_deploys_only_the_pom_when_the_jar_is_already_there(self):
+        # A repository that forbids redeployment rejects the jar again (HTTP 409), but takes the missing pom.
+        self.use_settings('')
+        self.responses = [200, urllib.error.HTTPError('url', 404, 'Not Found', {}, None)]
+
+        deployer.execute_mvn_command('deploy', '/plugins/core.jar', 'com.polarion.core', 'core', '2612')
+
+        command = self.mvn_command()
+        self.assertIn(f'-Dfile={self.pom_file}', command)
+        self.assertIn('-Dpackaging=pom', command)
+        self.assertNotIn('-Dfile=/plugins/core.jar', command)
+
+    def test_stops_when_only_the_pom_is_already_there(self):
+        # deploy-file would also send the pom embedded in the jar, which the repository rejects.
+        self.use_settings('')
+        self.responses = [urllib.error.HTTPError('url', 404, 'Not Found', {}, None), 200]
+
+        with self.assertRaises(SystemExit) as stop:
+            deployer.execute_mvn_command('deploy', '/plugins/core.jar', 'com.polarion.core', 'core', '2612')
+
+        self.assertIn('delete that version', str(stop.exception.code))
+        self.assertEqual(0, self.run.call_count)
+        self.assertFalse(self.pom_file.exists())
 
     def test_does_not_check_without_the_option(self):
         self.use_settings('', skip_existing=False)
