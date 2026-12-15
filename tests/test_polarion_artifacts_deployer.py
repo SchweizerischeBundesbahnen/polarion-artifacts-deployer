@@ -461,16 +461,17 @@ class SkipExistingTest(DeployerTestCase):
         self.assertIn('-Dpackaging=pom', command)
         self.assertNotIn('-Dfile=/plugins/core.jar', command)
 
-    def test_deploys_only_the_jar_when_the_pom_is_already_there(self):
+    def test_stops_when_only_the_pom_is_already_there(self):
+        # deploy-file would also send the pom embedded in the jar, which the repository rejects.
         self.use_settings('')
         self.responses = [urllib.error.HTTPError('url', 404, 'Not Found', {}, None), 200]
 
-        deployer.execute_mvn_command('deploy', '/plugins/core.jar', 'com.polarion.core', 'core', '2612')
+        with self.assertRaises(SystemExit) as stop:
+            deployer.execute_mvn_command('deploy', '/plugins/core.jar', 'com.polarion.core', 'core', '2612')
 
-        command = self.mvn_command()
-        self.assertIn('-Dfile=/plugins/core.jar', command)
-        self.assertIn('-Dpackaging=jar', command)
-        self.assertFalse(any(argument.startswith('-DpomFile=') for argument in command))
+        self.assertIn('delete that version', str(stop.exception.code))
+        self.assertEqual(0, self.run.call_count)
+        self.assertFalse(self.pom_file.exists())
 
     def test_does_not_check_without_the_option(self):
         self.use_settings('', skip_existing=False)

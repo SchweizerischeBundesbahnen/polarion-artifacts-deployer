@@ -74,15 +74,14 @@ def execute_mvn_command(mvn_action, file_name, group_id, artifact_id, version):
     mvn = mvn_executable()
 
     pom_file = tempfile.gettempdir() + os.sep + "pom.xml"
+    # Decided before the pom is written: when a half done artifact stops the run, no temporary file stays behind.
+    deployed_file, packaging = file_to_deploy(missing, file_name, pom_file)
     write_pom_file_content(pom_file, group_id, artifact_id, version)
 
     # An argument list without a shell: a path or a version with spaces or shell characters stays one argument.
-    deployed_file, packaging, deployed_pom = files_to_deploy(missing, file_name, pom_file)
     mvn_command = [mvn, f'{mvn_action}:{mvn_action}-file', f'-Dfile={deployed_file}', f'-DgroupId={group_id}',
                    f'-DartifactId={artifact_id}', f'-Dversion={version}', f'-Dpackaging={packaging}',
-                   '-DgeneratePom=false']
-    if deployed_pom:
-        mvn_command.append(f'-DpomFile={deployed_pom}')
+                   '-DgeneratePom=false', f'-DpomFile={pom_file}']
 
     if args.settings_path:
         mvn_command += ['--settings', args.settings_path]
@@ -172,17 +171,17 @@ def child_text(element, name):
     return next(((child.text or '').strip() for child in element if local_name(child.tag) == name), None)
 
 
-def files_to_deploy(missing, jar_file, pom_file):
+def file_to_deploy(missing, jar_file, pom_file):
     # A repository that forbids redeployment rejects a file it already has, but accepts the missing one.
-    # So an artifact that an interrupted deploy left half done gets only its missing file.
-    # Returns the file to deploy, its packaging and the pom to deploy with it.
+    # deploy-file sends the jar before the pom, so an interrupted deploy can leave the jar without the pom:
+    # that artifact gets the pom only. Returns the file to deploy and its packaging.
     if missing == ['pom']:
         print('the jar is already in the repository, deploying the pom only')
-        return pom_file, 'pom', pom_file
+        return pom_file, 'pom'
     if missing == ['jar']:
-        print('the pom is already in the repository, deploying the jar only')
-        return jar_file, 'jar', None
-    return jar_file, 'jar', pom_file
+        # deploy-file always sends a pom too, and the repository already has it.
+        sys.exit(f'the repository has the pom of {jar_file} but not the jar: delete that version and run again')
+    return jar_file, 'jar'
 
 
 def resource_exists(url):
