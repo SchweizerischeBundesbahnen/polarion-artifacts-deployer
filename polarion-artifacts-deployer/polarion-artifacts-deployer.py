@@ -185,6 +185,7 @@ def file_to_deploy(missing, jar_file, pom_file):
 
 
 def resource_exists(url):
+    # True or False when the repository answers, None when the check itself fails.
     request = urllib.request.Request(url, method='HEAD')
     for name, value in read_auth_headers().items():
         request.add_header(name, value)
@@ -193,11 +194,13 @@ def resource_exists(url):
             return response.status == 200
     except urllib.error.HTTPError as error:
         error.close()
-        return False
+        if error.code == 404:
+            return False
+        print(f'could not check {url} (HTTP {error.code}), deploying it')
+        return None
     except urllib.error.URLError as error:
-        # Deploying again surfaces the real error, so a failed check never skips an artifact.
         print(f'could not check {url} ({error}), deploying it')
-        return False
+        return None
 
 
 def missing_files(group_id, artifact_id, version):
@@ -205,7 +208,11 @@ def missing_files(group_id, artifact_id, version):
     if not args.repository_url:
         return ['jar', 'pom']
     base = f"{args.repository_url.rstrip('/')}/{group_id.replace('.', '/')}/{artifact_id}/{version}/{artifact_id}-{version}"
-    return [extension for extension in ('jar', 'pom') if not resource_exists(f'{base}.{extension}')]
+    found = {extension: resource_exists(f'{base}.{extension}') for extension in ('jar', 'pom')}
+    # Deploying again surfaces the real error, so a failed check never skips a file or stops the run.
+    if None in found.values():
+        return ['jar', 'pom']
+    return [extension for extension, exists in found.items() if not exists]
 
 
 def artifact_id_of(jar_name, lowercase=False):

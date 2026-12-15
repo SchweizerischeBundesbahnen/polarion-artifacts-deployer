@@ -424,6 +424,19 @@ class SkipExistingTest(DeployerTestCase):
 
         self.assertEqual(['jar'], deployer.missing_files('com.polarion.core', 'core', '2612'))
 
+    def test_deploys_both_files_when_the_jar_check_fails_on_the_network(self):
+        # An unknown jar next to an existing pom must not look like a pom without its jar.
+        self.use_settings('')
+        self.responses = [urllib.error.URLError('timeout'), 200]
+
+        self.assertEqual(['jar', 'pom'], deployer.missing_files('com.polarion.core', 'core', '2612'))
+
+    def test_deploys_both_files_when_the_jar_check_gets_a_server_error(self):
+        self.use_settings('')
+        self.responses = [urllib.error.HTTPError('url', 500, 'Server Error', {}, None), 200]
+
+        self.assertEqual(['jar', 'pom'], deployer.missing_files('com.polarion.core', 'core', '2612'))
+
     def test_reports_a_network_error_as_missing(self):
         self.use_settings('')
         self.responses = [urllib.error.URLError('refused'), urllib.error.URLError('refused')]
