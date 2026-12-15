@@ -278,6 +278,28 @@ class PluginsTest(DeployerTestCase):
 
         self.assertEqual(0, self.run.call_count)
 
+    def test_skips_a_second_bundle_jar_with_the_same_artifact_id(self):
+        bundle = self.plugins / 'com.polarion.core_3.26.12'
+        bundle.mkdir()
+        (bundle / 'core.jar').touch()
+        (bundle / 'core-SNAPSHOT.jar').touch()
+        dependencies = []
+
+        deployer.process_bundles_folders(['com.polarion.core_3.26.12'], '2612', dependencies)
+
+        self.assertEqual(1, self.run.call_count)
+        self.assertEqual(1, len(dependencies))
+
+    def test_skips_a_second_thirdparty_jar_whose_lowercase_artifact_id_is_used(self):
+        self.use_lowercase_artifact_ids()
+        dependencies = []
+
+        deployer.process_bundles_jars(['Api.jar', 'api.jar'], '2612', dependencies)
+
+        self.assertEqual(1, self.run.call_count)
+        self.assertIn(f'-Dfile={self.plugins}{os.sep}Api.jar', self.mvn_command())
+        self.assertEqual(1, len(dependencies))
+
     def test_skips_a_second_nested_jar_with_the_same_file_name(self):
         bundle = self.plugins / 'com.polarion.example_3.26.12'
         write_manifest(bundle, 'Bundle-ClassPath: a/api.jar,b/api.jar\n'

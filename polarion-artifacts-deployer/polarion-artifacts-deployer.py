@@ -212,10 +212,15 @@ def process_bundles_folders(folder_names, version, jars_in_bundles_as_mvn_deps):
 
 def process_jars_in_bundles_folders(plugin_name, group_id, version, jars_in_bundles_as_mvn_deps):
     polarion_plugin_path = polarion_plugins_path + os.sep + plugin_name
-    for entry_name in os.listdir(polarion_plugin_path):
+    used_artifact_ids = set()
+    for entry_name in sorted(os.listdir(polarion_plugin_path)):
         if entry_name.endswith('.jar'):
             jar_path = polarion_plugin_path + os.sep + entry_name
             artifact_id = artifact_id_of(entry_name, args.lowercase_artifact_ids)
+            if artifact_id in used_artifact_ids:
+                print(f'skipping {jar_path}: {group_id}:{artifact_id} is already used by another jar of the bundle')
+                continue
+            used_artifact_ids.add(artifact_id)
             mvn_dep = execute_mvn_command(args.mvn_action, jar_path, group_id, artifact_id, version)
             jars_in_bundles_as_mvn_deps.append(mvn_dep)
 
@@ -316,9 +321,14 @@ def process_nested_jars(folder_names, version, nested_jars_as_mvn_deps):
 
 
 def process_bundles_jars(jar_names, version, bundles_as_mvn_deps):
+    used_artifact_ids = set()
     for jar_name in jar_names:
         artifact_id = artifact_id_of(jar_name, args.lowercase_artifact_ids)
         jar_path = polarion_plugins_path + os.sep + jar_name
+        if artifact_id in used_artifact_ids:
+            print(f'skipping {jar_path}: com.polarion.thirdparty:{artifact_id} is already used by another jar')
+            continue
+        used_artifact_ids.add(artifact_id)
         mvn_dep = execute_mvn_command(args.mvn_action, jar_path, 'com.polarion.thirdparty', artifact_id, version)
         bundles_as_mvn_deps.append(mvn_dep)
 
