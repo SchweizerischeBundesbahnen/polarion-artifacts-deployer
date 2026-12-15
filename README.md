@@ -20,6 +20,7 @@ The `artifactId` is the jar file name without `.jar` and without a trailing `-SN
  - `--repository-id` &mdash; if maven action `deploy` is used, repository id from maven settings.xml should be provided to use credentials for authentication
  - `--repository-url` &mdash; if maven action `deploy` is used, remote repository URL should be provided
  - `--skip-existing` &mdash; with `deploy`, skip an artifact whose jar and pom are already in the repository. Use it to resume an interrupted deploy into a repository that forbids redeployment. The check authenticates with the `username` and `password` or the `httpHeaders` of the server in settings.xml
+ - `--lowercase-artifact-ids` &mdash; write every `artifactId` in lowercase. GitHub Packages rejects an `artifactId` with uppercase letters (HTTP 422), so use it to deploy there. Off by default, because it changes the coordinates of jars such as `hikariCP`
 
 #### Examples
 

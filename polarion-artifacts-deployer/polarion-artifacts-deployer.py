@@ -190,10 +190,12 @@ def artifact_exists(group_id, artifact_id, version):
     return resource_exists(f'{base}.jar') and resource_exists(f'{base}.pom')
 
 
-def artifact_id_of(jar_name):
+def artifact_id_of(jar_name, lowercase=False):
     # A repository reads <artifactId>-SNAPSHOT/maven-metadata.xml as the metadata of a snapshot version
     # and rejects it in a release repository, so the suffix goes.
-    return jar_name.removesuffix('.jar').removesuffix('-SNAPSHOT')
+    artifact_id = jar_name.removesuffix('.jar').removesuffix('-SNAPSHOT')
+    # GitHub Packages rejects an artifactId with uppercase letters (HTTP 422).
+    return artifact_id.lower() if lowercase else artifact_id
 
 
 def separator():
@@ -213,7 +215,7 @@ def process_jars_in_bundles_folders(plugin_name, group_id, version, jars_in_bund
     for entry_name in os.listdir(polarion_plugin_path):
         if entry_name.endswith('.jar'):
             jar_path = polarion_plugin_path + os.sep + entry_name
-            artifact_id = artifact_id_of(entry_name)
+            artifact_id = artifact_id_of(entry_name, args.lowercase_artifact_ids)
             mvn_dep = execute_mvn_command(args.mvn_action, jar_path, group_id, artifact_id, version)
             jars_in_bundles_as_mvn_deps.append(mvn_dep)
 
@@ -301,9 +303,9 @@ def process_nested_jars(folder_names, version, nested_jars_as_mvn_deps):
         group_id = plugin_name.split('_')[0]
         bundle_path = polarion_plugins_path + os.sep + plugin_name
         # Equal coordinates map to one repository file, so a second jar would replace the first one.
-        used_artifact_ids = {artifact_id_of(name) for name in os.listdir(bundle_path) if name.endswith('.jar')}
+        used_artifact_ids = {artifact_id_of(name, args.lowercase_artifact_ids) for name in os.listdir(bundle_path) if name.endswith('.jar')}
         for relative_path in exported_nested_jars(bundle_path):
-            artifact_id = artifact_id_of(os.path.basename(relative_path))
+            artifact_id = artifact_id_of(os.path.basename(relative_path), args.lowercase_artifact_ids)
             jar_path = bundle_path + os.sep + relative_path
             if artifact_id in used_artifact_ids:
                 print(f'skipping {jar_path}: {group_id}:{artifact_id} is already used by another jar of the bundle')
@@ -315,7 +317,7 @@ def process_nested_jars(folder_names, version, nested_jars_as_mvn_deps):
 
 def process_bundles_jars(jar_names, version, bundles_as_mvn_deps):
     for jar_name in jar_names:
-        artifact_id = artifact_id_of(jar_name)
+        artifact_id = artifact_id_of(jar_name, args.lowercase_artifact_ids)
         jar_path = polarion_plugins_path + os.sep + jar_name
         mvn_dep = execute_mvn_command(args.mvn_action, jar_path, 'com.polarion.thirdparty', artifact_id, version)
         bundles_as_mvn_deps.append(mvn_dep)
@@ -331,6 +333,8 @@ if __name__ == '__main__':
     parser.add_argument('--repository-url', metavar='url', dest='repository_url', action='store', help='repository URL to deploy the artifacts')
     parser.add_argument('--skip-existing', dest='skip_existing', action='store_true',
                         help='on deploy, skip an artifact whose jar and pom are already in the repository')
+    parser.add_argument('--lowercase-artifact-ids', dest='lowercase_artifact_ids', action='store_true',
+                        help='write every artifactId in lowercase, for a repository such as GitHub Packages')
 
     args = parser.parse_args()
 
