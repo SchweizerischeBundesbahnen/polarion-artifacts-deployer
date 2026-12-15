@@ -22,9 +22,10 @@ MVN = '/opt/maven/bin/mvn'
 
 
 def deployer_args(settings_path=None, repository_id=None, repository_url=None, mvn_action='install',
-                  skip_existing=False):
+                  skip_existing=False, lowercase_artifact_ids=False):
     return argparse.Namespace(settings_path=settings_path, repository_id=repository_id,
-                              repository_url=repository_url, mvn_action=mvn_action, skip_existing=skip_existing)
+                              repository_url=repository_url, mvn_action=mvn_action, skip_existing=skip_existing,
+                              lowercase_artifact_ids=lowercase_artifact_ids)
 
 
 class DeployerTestCase(unittest.TestCase):
@@ -229,6 +230,76 @@ class PluginsTest(DeployerTestCase):
 
         self.assertIn('-DartifactId=jtidy-r8', self.mvn_command())
 
+    def use_lowercase_artifact_ids(self):
+        self.patch(deployer, 'args', new=deployer_args(lowercase_artifact_ids=True), create=True)
+
+    def test_keeps_the_case_of_the_artifact_id_by_default(self):
+        deployer.process_bundles_jars(['com.zaxxer.hikariCP_6.3.0.jar'], '2612', [])
+
+        self.assertIn('-DartifactId=com.zaxxer.hikariCP_6.3.0', self.mvn_command())
+
+    def test_lowercases_the_artifact_id_of_a_bundle_jar(self):
+        self.use_lowercase_artifact_ids()
+        bundle = self.plugins / 'com.siemens.polarion.rt.ui_3.26.12'
+        bundle.mkdir()
+        (bundle / 'rtUi.jar').touch()
+
+        deployer.process_bundles_folders(['com.siemens.polarion.rt.ui_3.26.12'], '2612', [])
+
+        self.assertIn('-DartifactId=rtui', self.mvn_command())
+
+    def test_lowercases_the_artifact_id_of_a_thirdparty_jar(self):
+        self.use_lowercase_artifact_ids()
+
+        deployer.process_bundles_jars(['com.zaxxer.hikariCP_6.3.0.jar'], '2612', [])
+
+        self.assertIn('-DartifactId=com.zaxxer.hikaricp_6.3.0', self.mvn_command())
+
+    def test_lowercases_the_artifact_id_of_a_nested_jar(self):
+        self.use_lowercase_artifact_ids()
+        bundle = self.plugins / 'com.polarion.example_3.26.12'
+        write_manifest(bundle, 'Bundle-ClassPath: lib/variantSolver.jar\n'
+                               'Export-Package: com.example\n')
+        write_jar(bundle / 'lib' / 'variantSolver.jar', 'com/example/Solver.class')
+
+        deployer.process_nested_jars(['com.polarion.example_3.26.12'], '2612', [])
+
+        self.assertIn('-DartifactId=variantsolver', self.mvn_command())
+
+    def test_skips_a_nested_jar_whose_lowercase_name_is_used_by_a_bundle_jar(self):
+        self.use_lowercase_artifact_ids()
+        bundle = self.plugins / 'com.polarion.example_3.26.12'
+        write_manifest(bundle, 'Bundle-ClassPath: Api.jar,lib/api.jar\n'
+                               'Export-Package: com.example\n')
+        write_jar(bundle / 'Api.jar', 'com/example/A.class')
+        write_jar(bundle / 'lib' / 'api.jar', 'com/example/B.class')
+
+        deployer.process_nested_jars(['com.polarion.example_3.26.12'], '2612', [])
+
+        self.assertEqual(0, self.run.call_count)
+
+    def test_skips_a_second_bundle_jar_with_the_same_artifact_id(self):
+        bundle = self.plugins / 'com.polarion.core_3.26.12'
+        bundle.mkdir()
+        (bundle / 'core.jar').touch()
+        (bundle / 'core-SNAPSHOT.jar').touch()
+        dependencies = []
+
+        deployer.process_bundles_folders(['com.polarion.core_3.26.12'], '2612', dependencies)
+
+        self.assertEqual(1, self.run.call_count)
+        self.assertEqual(1, len(dependencies))
+
+    def test_skips_a_second_thirdparty_jar_whose_lowercase_artifact_id_is_used(self):
+        self.use_lowercase_artifact_ids()
+        dependencies = []
+
+        deployer.process_bundles_jars(['Api.jar', 'api.jar'], '2612', dependencies)
+
+        self.assertEqual(1, self.run.call_count)
+        self.assertIn(f'-Dfile={self.plugins}{os.sep}Api.jar', self.mvn_command())
+        self.assertEqual(1, len(dependencies))
+
     def test_skips_a_second_nested_jar_with_the_same_file_name(self):
         bundle = self.plugins / 'com.polarion.example_3.26.12'
         write_manifest(bundle, 'Bundle-ClassPath: a/api.jar,b/api.jar\n'
@@ -254,6 +325,15 @@ class ArtifactIdTest(unittest.TestCase):
 
     def test_keeps_snapshot_inside_the_name(self):
         self.assertEqual('a-SNAPSHOT-b', deployer.artifact_id_of('a-SNAPSHOT-b.jar'))
+
+    def test_keeps_the_case_by_default(self):
+        self.assertEqual('rtUi', deployer.artifact_id_of('rtUi.jar'))
+
+    def test_lowercases_on_request(self):
+        self.assertEqual('rtui', deployer.artifact_id_of('rtUi.jar', lowercase=True))
+
+    def test_drops_the_snapshot_suffix_before_lowercasing(self):
+        self.assertEqual('jtidy-r8', deployer.artifact_id_of('jtidy-r8-SNAPSHOT.jar', lowercase=True))
 
 
 SETTINGS = '''<?xml version="1.0" encoding="UTF-8"?>
@@ -534,6 +614,13 @@ class CommandLineTest(unittest.TestCase):
     def test_accepts_a_version_with_a_build_suffix(self):
         with tempfile.TemporaryDirectory() as polarion_home:
             result = self.run_script('--polarion-home', polarion_home, '--polarion-version', '2410-1.0_rc')
+
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_accepts_the_lowercase_artifact_ids_option(self):
+        with tempfile.TemporaryDirectory() as polarion_home:
+            result = self.run_script('--polarion-home', polarion_home, '--polarion-version', '2612',
+                                     '--lowercase-artifact-ids')
 
         self.assertEqual(0, result.returncode, result.stderr)
 
