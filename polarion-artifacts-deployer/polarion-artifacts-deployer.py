@@ -63,20 +63,25 @@ def execute_mvn_command(mvn_action, file_name, group_id, artifact_id, version):
     </dependency>'''
     mvn_dependency = textwrap.dedent(mvn_dependency_template.format(group_id=group_id, artifact_id=artifact_id, version=version))
 
-    if mvn_action == 'deploy' and args.skip_existing and artifact_exists(group_id, artifact_id, version):
-        print(f'{group_id}:{artifact_id}:{version} already exists in the repository, skipping it')
-        return mvn_dependency
+    missing = ['jar', 'pom']
+    if mvn_action == 'deploy' and args.skip_existing:
+        missing = missing_files(group_id, artifact_id, version)
+        if not missing:
+            print(f'{group_id}:{artifact_id}:{version} already exists in the repository, skipping it')
+            return mvn_dependency
 
     # Looked up before the pom is written: when mvn is missing, the exit leaves no temporary file behind.
     mvn = mvn_executable()
 
     pom_file = tempfile.gettempdir() + os.sep + "pom.xml"
+    # Decided before the pom is written: when a half done artifact stops the run, no temporary file stays behind.
+    deployed_file, packaging = file_to_deploy(missing, file_name, pom_file)
     write_pom_file_content(pom_file, group_id, artifact_id, version)
 
     # An argument list without a shell: a path or a version with spaces or shell characters stays one argument.
-    mvn_command = [mvn, f'{mvn_action}:{mvn_action}-file', f'-Dfile={file_name}', f'-DgroupId={group_id}',
-                   f'-DartifactId={artifact_id}', f'-Dversion={version}', '-Dpackaging=jar', '-DgeneratePom=false',
-                   f'-DpomFile={pom_file}']
+    mvn_command = [mvn, f'{mvn_action}:{mvn_action}-file', f'-Dfile={deployed_file}', f'-DgroupId={group_id}',
+                   f'-DartifactId={artifact_id}', f'-Dversion={version}', f'-Dpackaging={packaging}',
+                   '-DgeneratePom=false', f'-DpomFile={pom_file}']
 
     if args.settings_path:
         mvn_command += ['--settings', args.settings_path]
@@ -166,7 +171,21 @@ def child_text(element, name):
     return next(((child.text or '').strip() for child in element if local_name(child.tag) == name), None)
 
 
+def file_to_deploy(missing, jar_file, pom_file):
+    # A repository that forbids redeployment rejects a file it already has, but accepts the missing one.
+    # deploy-file sends the jar before the pom, so an interrupted deploy can leave the jar without the pom:
+    # that artifact gets the pom only. Returns the file to deploy and its packaging.
+    if missing == ['pom']:
+        print('the jar is already in the repository, deploying the pom only')
+        return pom_file, 'pom'
+    if missing == ['jar']:
+        # deploy-file always sends a pom too, and the repository already has it.
+        sys.exit(f'the repository has the pom of {jar_file} but not the jar: delete that version and run again')
+    return jar_file, 'jar'
+
+
 def resource_exists(url):
+    # True or False when the repository answers, None when the check itself fails.
     request = urllib.request.Request(url, method='HEAD')
     for name, value in read_auth_headers().items():
         request.add_header(name, value)
@@ -175,19 +194,25 @@ def resource_exists(url):
             return response.status == 200
     except urllib.error.HTTPError as error:
         error.close()
-        return False
+        if error.code == 404:
+            return False
+        print(f'could not check {url} (HTTP {error.code}), deploying it')
+        return None
     except urllib.error.URLError as error:
-        # Deploying again surfaces the real error, so a failed check never skips an artifact.
         print(f'could not check {url} ({error}), deploying it')
-        return False
+        return None
 
 
-def artifact_exists(group_id, artifact_id, version):
-    # The pom goes up after the jar, so an interrupted deploy has no pom and is deployed again.
+def missing_files(group_id, artifact_id, version):
+    # The extensions of the artifact files that the repository does not have yet, in deploy order.
     if not args.repository_url:
-        return False
+        return ['jar', 'pom']
     base = f"{args.repository_url.rstrip('/')}/{group_id.replace('.', '/')}/{artifact_id}/{version}/{artifact_id}-{version}"
-    return resource_exists(f'{base}.jar') and resource_exists(f'{base}.pom')
+    found = {extension: resource_exists(f'{base}.{extension}') for extension in ('jar', 'pom')}
+    # Deploying again surfaces the real error, so a failed check never skips a file or stops the run.
+    if None in found.values():
+        return ['jar', 'pom']
+    return [extension for extension, exists in found.items() if not exists]
 
 
 def artifact_id_of(jar_name, lowercase=False):
